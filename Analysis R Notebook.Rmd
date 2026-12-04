@@ -1,0 +1,1292 @@
+# Prediction Modelling Assessment
+
+# 0. Pre–analysis steps
+
+```{r}
+#load all libraries needed
+library(haven)
+library(readxl)
+library(broom)
+library(tidyr)
+library(ggplot2)
+library(glmnet)
+library(caret)
+library(readr)
+library(pROC)
+library(doParallel)
+library(MASS)
+library(gtsummary)
+library(reshape2)
+library(calibrate)
+library(CalibrationCurves)
+library(dplyr)
+```
+
+<div>
+
+Let's generate tabel1 for the entire dataset first
+
+```{r}
+table1 <- tbl_summary(data = data)
+
+table1
+```
+
+</div>
+
+# 1. Descriptive Statistics (5%)
+
+<div>
+
+First, import dataset
+
+```{r}
+data <- read_excel("~/Desktop/ASMHI/Prediction Modelling/Assessment/imp_TBI.xlsx")
+```
+
+</div>
+
+Then, we need to split this dataset into 2 datasets: 1 for US (trial = 75) and 1 for International (trial = 74)
+
+```{r}
+data_us <- data[data$trial==75, ]
+
+data_int <- data[data$trial==74, ]
+```
+
+*check no data is lost during the split*
+
+```{r}
+nrow(data_us) + nrow(data_int) == nrow(data)
+```
+
+Then, generate table 1 to summarise each variable with descriptive statistics, for each dataset
+
+```{r}
+#US table1
+table1_us <- tbl_summary(data = data_us)
+
+table1_us
+```
+
+```{r}
+#international table1
+table1_int <- tbl_summary(data = data_int)
+
+table1_int
+```
+
+1.  Represent the table with appropriate graph
+2.  Write a paragraph to describe key differences
+
+## 1.1 Checking Assumptions
+
+> *check 1. Lecture 2 Session 1 code session 2.1 Regression R*
+
+# 2. Sample Size Requirement (15%)
+
+<div>
+
+To calculate the minimum sample size sufficient for our prediction task to avoid overfitting, we take 4 steps, each steps generate a sample size, and take the largest size generated.
+
+</div>
+
+## 2.1 Step 1: The sample size needed to precisely estimate the model's intercept
+
+<div>
+
+[**The rationale (in binary outcome)**]{.underline}
+
+-   sample size need to: accurately predict mean outcome value (outcome proportion in binary data
+-   we want to calculate the minimum sample size that can predict "proportion of binary outcome when there's 0 predictor variable"
+    -   (in other words, the intercept of the model)
+    -   in other words, the mean of the outcome variable (outcome porportion in binary data)
+
+</div>
+
+<div>
+
+[**How to calculate this**]{.underline}
+
+-   sample size is calculated from
+
+    -   anticipated outcome proportion
+
+    -   target margin of error (\<= 0.05)
+
+![](images/clipboard-3190265545.png)
+
+</div>
+
+## 2.2 Step 2: The sample size needed to keep MAPE below a certain value
+
+<div>
+
+[**The rationale (in binary outcome)**]{.underline}
+
+-   sample size need to: accurately predict entire spectrum of outcome values
+-   we want to calculate the minimum sample size that can allow us to keep the Mean Absolute Prediction Error below a certain threshold (\<= 0.05).
+
+</div>
+
+<div>
+
+[**How to calculate this**]{.underline}
+
+-   sample size is calculated from
+
+    -   target MAPE
+
+    -   P = number of candidate predictor parameters
+
+    -   anticipated outcome prediction
+
+![](images/clipboard-135047577.png)
+
+</div>
+
+## 
+
+## 2.3 Step 3: The sample size needed to minimize over fitting
+
+<div>
+
+[**The rationale (in binary outcome)**]{.underline}
+
+-   sample size needed to minimise overfitting
+-   we want to calculate the 1. sample size that correspond to a certain threshold of desired shrinkage (\<10%)
+
+</div>
+
+<div>
+
+[**How is it calculated**]{.underline}
+
+-   sample size is calculated from
+
+    -   S = target shrinkage factor
+
+        -   where S = 1 - expected shrinkage (\~10%)
+
+    -   P = number of candidate predictor parameters
+
+    -   Expected model fit (\~0.1) (R-squared)
+
+![](images/clipboard-2038795360.png)
+
+</div>
+
+### 2.3.1 How to derive the value of expected R2 for a model
+
+<div>
+
+not needed to know, as exam question has provided you with the value.
+
+</div>
+
+## 2.4 Step 4: The sample size needed to minimize optimism
+
+<div>
+
+[**The rationale**]{.underline}
+
+-   the sample size needed to minimise optimism
+-   we want to calculate the sample size that stays below a certain threhold of difference between apparaent R-squared and optimism adjusted R-squared value
+
+</div>
+
+<div>
+
+[**How is it calculated**]{.underline}
+
+-   sample size is calculated from
+
+    -   target margin of error
+
+    -   target R-squared value
+
+    -   max R-squared value
+
+        -   calculated from 1. target R-squared value 2. target margin of error
+
+    -   S = shrinkage factor calculated from
+
+        -   calculated from 1. target R-squared value 2. max R-squared value
+
+![](images/clipboard-3031258214.png)
+
+</div>
+
+<div>
+
+*essentially, sample size is calculated from the same formula as in Step 3. However, the shrinkage factor here is calculated differently than step 3*
+
+\| why? \|
+
+</div>
+
+## 2.5 Calculating each steps with pmsampsize
+
+<div>
+
+-   First, load the library
+
+```{r}
+library(pmsampsize)
+```
+
+</div>
+
+<div>
+
+-   Let's list our target metrics
+
+```{r}
+Target_R_squared <- 0.2 #pre-set by the question
+type_of_analysis_train <- "b" #for binary outcome 
+Number_of_candidate_parameters <- 19 #16 variables, 19 after 'cause' dummy coded into 4 variables, 17 after LASSO selection ('cause6' and 'd.syst' eliminated)
+prevalence_train <- 0.38 # the % of d.fav = 1 (favourable) in the data
+```
+
+</div>
+
+<div>
+
+-   The pmsampsize() function expects \_\_ arguments:
+
+    1.  type: binary, time-to-event, or continuous outcome
+    2.  candidate parameters
+    3.  anticipated R-square value
+    4.  anticipated outcome prevalence
+
+-   Other arguments you can tweak (has default value)
+
+    -   shrinkage factor (default = 0.9)
+
+</div>
+
+<div>
+
+Calculate the sample size: (Criteria 1, 2 and 3)
+
+```{r}
+training_sample_size <- pmsampsize(type = type_of_analysis_train, prevalence = prevalence_train, csrsquared = Target_R_squared, parameters = Number_of_candidate_parameters)
+```
+
+```{r}
+training_sample_size
+```
+
+```{r}
+#saving this table to be exported to words
+library(flextable)
+library(officer) # Required for saving to Word
+
+
+size_data <- as.data.frame(training_sample_size$results_table)
+
+size_data <- tibble::rownames_to_column(size_data, "Criteria")
+
+# 2. Convert to a flextable and format it (e.g., fit to page width)
+my_table <- flextable(size_data) |> 
+  autofit() |> 
+  theme_vanilla() # Adds a clean, academic look
+
+# 3. Save it directly as a Word document
+save_as_docx(my_table, path = "~/Desktop/ASMHI/Prediction Modelling/Assessment/Attachments/Q2_Samp_Size.docx")
+```
+
+</div>
+
+<div>
+
+Minimum sample size required: 757
+
+Actual sample size: 1041
+
+EPP: (what is this?)
+
+</div>
+
+<div>
+
+Criteria 4
+
+-   Criteria 1 to 3 corresponds to Step 1, Step 3, and Step 4 mentioned above. Step 2 calculation is not included and need to be separately calculated from a website: <https://mvansmeden.shinyapps.io/BeyondEPV/>
+
+![](images/clipboard-2717005067.png)
+
+List of variables in this calculation:
+
+-   candidate predictors: 19
+
+-   Events fraction: 0.38
+
+-   Critical rMPSE value: tbc
+
+> **Turned out, the assessment asked for only 3 criteria, so likely this criteria calculation of sample size is not needed**
+
+</div>
+
+# 3. LASSO Logistic Regression (25%)
+
+## 3.1 Pre-processing data
+
+<div>
+
+Before we fit the model with 1. outcome 2. 16 predictor variables, we need to carry out a few pre-processing tasks
+
+1.  data scaling (done by default)
+2.  categorical variable dummy coding
+3.  handle missing data (done)
+4.  address class imbalance (not needed)
+
+</div>
+
+<div>
+
+First, let's take a look at the 16 variables
+
++----------------+--------------------------+-----------------------------------------------------------------------------------------------------------------+
+| Variables Name | Type                     | Col3                                                                                                            |
++================+==========================+=================================================================================================================+
+| age            | continuous (integer)     |                                                                                                                 |
++----------------+--------------------------+-----------------------------------------------------------------------------------------------------------------+
+| d.motor        | ordinal                  |                                                                                                                 |
++----------------+--------------------------+-----------------------------------------------------------------------------------------------------------------+
+| d.pupil        | ordinal                  |                                                                                                                 |
++----------------+--------------------------+-----------------------------------------------------------------------------------------------------------------+
+| hypoxia        | binary                   |                                                                                                                 |
++----------------+--------------------------+-----------------------------------------------------------------------------------------------------------------+
+| hypotens       | binary                   |                                                                                                                 |
++----------------+--------------------------+-----------------------------------------------------------------------------------------------------------------+
+| ctclass        | ??ordinal/categorical??  | -   can be interpreted either way (ordinal vs categorical)                                                      |
+|                |                          |                                                                                                                 |
+|                |                          | -   strictly speaking, it is categorical (but often "treated as ordinal variable in medical research" - Gemini) |
++----------------+--------------------------+-----------------------------------------------------------------------------------------------------------------+
+| tsah           | binary                   |                                                                                                                 |
++----------------+--------------------------+-----------------------------------------------------------------------------------------------------------------+
+| edh            | binary                   |                                                                                                                 |
++----------------+--------------------------+-----------------------------------------------------------------------------------------------------------------+
+| cisterns       | ??ordinal/catergorical?? | -   strictly speaking, it is ordinal                                                                            |
++----------------+--------------------------+-----------------------------------------------------------------------------------------------------------------+
+| shift          | binary                   |                                                                                                                 |
++----------------+--------------------------+-----------------------------------------------------------------------------------------------------------------+
+| d.sysbpt       | continuous               |                                                                                                                 |
++----------------+--------------------------+-----------------------------------------------------------------------------------------------------------------+
+| glucoset       | continuous               |                                                                                                                 |
++----------------+--------------------------+-----------------------------------------------------------------------------------------------------------------+
+| ph             | ordinal                  |                                                                                                                 |
++----------------+--------------------------+-----------------------------------------------------------------------------------------------------------------+
+| sodiumt        | continuous               |                                                                                                                 |
++----------------+--------------------------+-----------------------------------------------------------------------------------------------------------------+
+| hbt            | continuous               |                                                                                                                 |
++----------------+--------------------------+-----------------------------------------------------------------------------------------------------------------+
+| cause          | **categorical**          | -   5 different categories                                                                                      |
+|                |                          |                                                                                                                 |
+|                |                          | -   need to dummy code this from 1 \> 4 variables                                                               |
++----------------+--------------------------+-----------------------------------------------------------------------------------------------------------------+
+
+</div>
+
+<div>
+
+[**Handling Categorical Variables**]{.underline}
+
+-   First, let's dummy code *cause* variable
+
+```{r}
+data_us$cause <- as.factor(data_us$cause)
+
+#by default, R will choose the first category alphabetically as baseline
+
+#be cafeful: because now one of your predictor variable is a factor, you need to be careful data types when you convert them into matrices
+```
+
+</div>
+
+## 3.2 Separating the Data
+
+First, 1. separate y and x input ~~2. convert both into matrix form~~ 3. conver y into non-numeric classes
+
+```{r}
+x_us <- data_us[, 3:18] #do not convert to matrix here, becuase doing so converts all your variables to "character" type because "cause" is dummy coded. Matrix is expected only when using glmnet(), not caret
+y_us <- as.factor(data_us$d.unfav)  #you do need to conver this to factors for classification
+levels(y_us) <- c('Favourable', 'Unfavourable') #and assign names for it for caret()
+```
+
+*check correct columns have been selected*
+
+```{r}
+colnames(x_us)
+
+colnames(y_us)
+```
+
+## 3.3 Internal Validation
+
+Normally, we would do apparent validation first. Then, after calculating internal validation, we calculate optimism: apparent validation - internal validation Here, we move straight onto carring out a repeated nested cross validation to find the best hyperparameter + give us test statistics 1. Outter loop: 5 fold 2. Inner loop: 10 fold 3. Repeat inner loop: 10 times (10\*10 = 100 AUC metrics) First, define the above numbers
+
+```{r}
+inner_loop_k = 10
+outer_loop_k = 5
+inner_loop_rep = 10
+```
+
+First, we define the outer loop fold, then, inner loop with caret
+
+```{r}
+### ---------------Create the folds in the outer loop
+set.seed(456)
+folds_nestedcv <- createFolds(y_us, list = FALSE, k=outer_loop_k)
+table(folds_nestedcv)
+dim(x_us[folds_nestedcv==1,])
+performance_results = matrix(0,outer_loop_k, 7)
+colnames(performance_results) = c("best_lambda", "AUC_internal",
+                                    "Accuracy_internal", "Sensitivity_internal", "Specificity_internal", "PPV", "NPV")
+
+
+
+### ----------------Outer Loop--------------------------------
+for (i in seq(1:outer_loop_k)){
+  set.seed(456 + i)   
+
+  ##monitor
+  print(i)
+  ##monitor
+  
+  # Assigns 1 fold to be the TEST set (unseen data)
+  x_test_us = x_us[folds_nestedcv == i, ]
+  y_test_us = y_us[folds_nestedcv==i]
+    
+  # Assigns the remaining folds to be the TRAIN set
+  x_train_us = x_us[folds_nestedcv != i , ]
+  y_train_us = y_us[folds_nestedcv !=i]
+
+### ----------------Inner Loop Repetition + fold--------------------------------
+  #First, because for inner loop cv we are implementing it with caret, we join the training data into 1 dataframe
+  traindata_us <-cbind(as.data.frame(y_train_us),x_train_us) #code from prac that doesn't wor
+    
+  #Set up training control
+  trControl <- trainControl(method = "repeatedcv", # repeated CV 
+                              repeats = inner_loop_rep,          # number of repeated CV
+                              number = inner_loop_k  ,         # Number of folds
+                              summaryFunction = twoClassSummary,  #copute performance (AUC)
+                              classProbs = TRUE, #calculate probabilities
+                              savePredictions = "all",
+                              allowParallel = TRUE,
+                              selectionFunction = "best" ) # pick best lambda with AUC
+     
+  #Set up Grid search for lambda
+  Grid = expand.grid(alpha=c(1),   # L1 & L2 mixing parameter
+                       lambda=2^seq(4,-10, by=-0.1)) # regularization parameter lambda
+     
+  cl=makeCluster(4);registerDoParallel(cl)   # using more than one core
+
+  cv10 <- train(y_train_us ~ .,             # model formula (. means all features)
+                        data = traindata_us,         # data.frame containing training set
+                        method = "glmnet",     # model to use
+                        metric ="ROC",         # Optimizes AUC
+                        family="binomial",     # logistic regression
+                        trControl = trControl, # set training settings
+                        tuneGrid = Grid)     # set grid of paramameters to test over.
+
+  stopCluster(cl)  # stop using cores
+    
+    
+### ----------------Genearte Prediction/best Lambda for each k of the outer loop-------------
+     
+  #Get the best value for alpha and lambda
+     
+  best_alpha <-cv10$bestTune$alpha  # alpha is 1 for lasso
+  best_lambda <- cv10$bestTune$lambda
+   
+  ###monitor
+  print(c('best lamdba in', i, 'th outer loop is', cv10$bestTune$lambda))
+  ###monitor
+    
+  #Use cv10, do prediction on 80% of traning data defined in this outer loop
+  
+  predict_train <- predict(cv10, newdata = x_train_us, type = "prob") #debugged code from Gemini
+     
+  #Use cv10, do prediction on the 20% test data defined in this outer loop
+  
+  predict_test_prob <- predict(cv10, newdata = x_test_us, type = "prob") 
+  predict_test_label <- predict(cv10, newdata = x_test_us, type = "raw")
+  
+  #use cv10, do prediction on the 100% full data
+  
+  predict_full_prob <- predict(cv10, newdata = x_us, type = "prob")
+  predict_full_label <- predict(cv10, newdata = x_us, type = "raw")
+  
+### ------------------Generate Evaluation Metrics ---------------------- ###
+  
+  #Apparent Confuion Matrix and associated scores
+  
+  cm_full <- confusionMatrix(data = predict_full_label, 
+                               reference = y_us, 
+                               positive = "Unfavourable")
+  
+  #Internal Confusion Matrix and associated scores
+  
+  cm_test <- confusionMatrix(data = predict_test_label, 
+                               reference = y_test_us, 
+                               positive = "Unfavourable")
+  
+  #Training AUC (model prediction on 80% data vs its true label)
+  auc_train <-  roc(traindata_us[,1], (predict_train[,1])) 
+  
+  #Internal AUC (model prediction on 20% test data vs its true label)
+     
+  auc_test <- roc(y_test_us, (predict_test_prob[,1]))
+  
+  #Full AUC (model prediction on 100% test data vs its true label)
+  
+  auc_full <- roc(y_us, (predict_full_prob[,1]))
+  
+  ###monitor
+  print(c('AUC_test in', i, 'th inner loop is', auc_test$auc[[1]]))
+  ###monitor
+  
+  #save the result
+    
+  performance_results[i,] = c(best_lambda, auc_test$auc[[1]], cm_test$overall['Accuracy'], cm_test$byClass["Sensitivity"], cm_test$byClass["Specificity"], cm_test$byClass["Pos Pred Value"], cm_test$byClass["Neg Pred Value"])
+  
+}
+```
+
+<div>
+
+## 3.4 Calculating Internal Validation
+
+What we've done so far & the result expected
+
+-   each outer loop, we run 10 fold validation, repeated it for 10 times
+
+    \> \> Each lambda value has been trained (90%) and tested (10%) 100 times (100 different splits of data) \>
+
+    \>\> Each lambda has average AUC value from 100 values, pick the best one for each outer loop
+
+    \>\> After lambda is picked, model coefficient is derived from that 80% training data, in that specific outer loop
+
+-   overall, we ran 5 outer loop
+
+    -   5 different lambda value & 5 different final model (coefficients) in each loop (and 5 different shrinkage i.e. number of coefficients)
+
+    -   In each loop, we used final model to predict 80% training data & 20% testing data \> generate AUC & other metrics for and internal validation (20%)
+
+        -   5 values for internal validation metrics (6: auc, accuracy, Sens, Speci, PPV, NPV)
+
+-   final
+
+    -   what is the [**final**]{.underline} lambda value and final model coefficient we pick?
+
+        -   after we obtained above\^, what how many variables did we end up keeping in LASSO?
+
+    -   Apparent validation is calculated from the model fitted to the entire dataset, do prediction on that dataset, then
+
+</div>
+
+<div>
+
+```{r}
+performance_results
+```
+
+-   For the final internal validation metrics, we average across 5 outer folds
+
+```{r}
+
+auc_internal_final <- mean(performance_results[, 'AUC_internal'])
+  
+accuracy_internal_final <- mean(performance_results[, 'Accuracy_internal'])
+
+sensitivity_internal_final <- mean(performance_results[, 'Sensitivity_internal'])
+  
+specificity_internal_final <- mean(performance_results[, 'Specificity_internal'])
+  
+PPV_internal_final <- mean(performance_results[, 'PPV'])
+  
+NPV_internal_final <- mean(performance_results[, 'NPV'])
+
+```
+
+</div>
+
+<div>
+
+In addition, we will plot the relevant results and visualize our findings
+
+```{r}
+
+performance_results_means
+# We need to reshape the data from wide to long format to plot them using the melt() function of the package reshape2
+long <- melt(performance_results_means)
+# Plotting blood pressure and r2 in one plot is not useful
+# We only want to plot the r2 values.
+long <- subset(long, Var2 %in% c("AUC_app","AUC_test"))
+# Scatter plot of accuracy values
+plot1<-ggplot(data=long, aes(x=Var2, y=value))+ geom_point() +ylab("Values") +xlab("AUC")
+#Box-ploy with Scatter plot overlay
+plot2<-ggplot(data=long, aes(x=Var2, y=value)) + geom_boxplot() + geom_point()+ylab("Values") +xlab("AUC")
+print(plot1)
+print(plot2)
+```
+
+</div>
+
+```{r}
+plot(cv10, xTrans = log, xlab = "log(lambda)")
+```
+
+<div>
+
+## 3.5 Presenting the Final Model
+
+-   to present the final model, we fit LASSO again on the entire dataset.
+
+    -   first, use cross validation (k=10, repeat =10, as used in inner fold before) to find the best lambda, using full dataset
+
+    -   then, fit the LASSO model using the best lambda, using the full dataset,
+
+```{r}
+#I need to stitch together a dataset that contains my x predictor variables and transformed y variables (train() need to be able to call the exact column names)
+
+data_us_final <- cbind(y_us, x_us)
+
+#Execute repeated cross validation (defined in inner loop above), generate cv10_final object
+
+trControl_final <- trainControl(method = "repeatedcv", # repeated CV 
+                              repeats = inner_loop_rep,          # number of repeated CV
+                              number = inner_loop_k  ,         # Number of folds
+                              summaryFunction = twoClassSummary,  #copute performance 
+                              classProbs = TRUE, #calculate probabilities
+                              savePredictions = "all",
+                              allowParallel = TRUE,
+                              selectionFunction = "best" ) # pick best lambda with AUC
+     
+  #Set up Grid search for lambda
+Grid_final <- expand.grid(alpha=c(1),   # L1 & L2 mixing parameter
+                       lambda=2^seq(4,-10, by=-0.1)) # regularization parameter lambda
+     
+cl<-makeCluster(4);registerDoParallel(cl)   # using more than one core
+set.seed(456)
+
+cv10_final <- train(y_us ~ .,             # model formula (. means all features)
+                        data = data_us_final,         # data.frame containing all data
+                        method = "glmnet",     # model to use
+                        metric ="ROC",         # Optimizes AUC
+                        family="binomial",     # logistic regression
+                        trControl = trControl_final, # set training settings
+                        tuneGrid = Grid_final)     # set grid of paramameters to test over.
+
+  stopCluster(cl)  # stop using cores
+```
+
+</div>
+
+<div>
+
+Now, we can examine our final model
+
+```{r}
+model_final <- cv10_final$finalModel
+```
+
+-   what is the best lambda value
+
+```{r}
+best_lambda_final <- cv10_final$bestTune$lambda
+
+best_lambda_final
+```
+
+-   what are coefficient values and how many coefficients are left
+
+```{r}
+coefficients_final <- coef(model_final, s = best_lambda_final)
+
+odds_ratio <- exp(as.vector(coefficients_final))
+
+coefficients_odds_final <- cbind(as.matrix(coefficients_final), odds_ratio)
+
+coefficients_odds_final
+```
+
+-   now, we can present the model as a LASSO regression mathematical formula
+
+```{r}
+
+matrix_df <- as.data.frame(coefficients_odds_final)
+
+# 2. Rescue the row names! (Matrices hide row names; Word needs them as a real column)
+#matrix_df <- rownames_to_column(matrix_df, var = "Variable")
+
+
+# 3. Pass it to flextable and clean up the formatting
+matrix_table <- flextable(matrix_df) |> 
+  autofit() |> 
+  theme_vanilla() |> 
+  colformat_double(digits = 4) # Pro-tip: Automatically rounds all those ugly 7-digit decimals to 2
+
+# 4. Export directly to your Word document
+save_as_docx(matrix_table, path = "~/Desktop/ASMHI/Prediction Modelling/Assessment/Attachments/Q3_Coefficients.docx")
+```
+
+</div>
+
+<div>
+
+Also, with the final model, we can calculate the apparent validation metrics
+
+```{r}
+predict_full_prob <- predict(cv10_final, newdata = x_us, type = "prob")
+predict_full_label <- predict(cv10_final, newdata = x_us, type = "raw")
+```
+
+```{r}
+cm_full <- confusionMatrix(data = predict_full_label, 
+                               reference = y_us, 
+                               positive = "Unfavourable")
+
+auc_full <- roc(y_us, (predict_full_prob[,1]))
+```
+
+```{r}
+roc_data_us <- data.frame(
+  FPR = 1 - auc_full$specificities,
+  TPR = auc_full$sensitivities
+)
+
+# Extract the AUC value and round it for the label
+auc_value <- round(auc(auc_full), 3)
+auc_label <- paste("AUC =", auc_value)
+
+# 3. Build the publication-ready plot
+ggplot(data = roc_data_us, aes(x = FPR, y = TPR)) +
+  # Add the ROC line (use geom_path, not geom_line, to connect points in order)
+  geom_path(color = "#0072B2", linewidth = 1.2) + 
+  
+  # Add the diagonal reference line for a random classifier
+  geom_segment(aes(x = 0, y = 0, xend = 1, yend = 1), 
+               linetype = "dashed", color = "gray50", linewidth = 0.8) +
+  
+  # Add the AUC text annotation
+  annotate("text", x = 0.65, y = 0.25, label = auc_label, 
+           size = 5.5, fontface = "bold", color = "#333333") +
+  
+  # Labels and limits
+  labs(
+    title = "ROC in Apparent Validation",
+    x = "False Positive Rate (1 - Specificity)",
+    y = "True Positive Rate (Sensitivity)"
+  ) +
+  coord_fixed(ratio = 1) + # Ensures the plot is perfectly square
+  scale_x_continuous(expand = c(0.01, 0.01), breaks = seq(0, 1, by = 0.2)) +
+  scale_y_continuous(expand = c(0.01, 0.01), breaks = seq(0, 1, by = 0.2)) +
+  
+  # Publication-friendly theme
+  theme_classic(base_size = 14) +
+  theme(
+    plot.title = element_text(hjust = 0.5, face = "bold", margin = margin(b = 15)),
+    axis.title.x = element_text(face = "bold", margin = margin(t = 10)),
+    axis.title.y = element_text(face = "bold", margin = margin(r = 10)),
+    axis.text = element_text(color = "black"),
+    axis.line = element_line(color = "black", linewidth = 0.8),
+    axis.ticks = element_line(color = "black", linewidth = 0.8),
+    plot.margin = margin(20, 20, 20, 20)
+  )
+```
+
+```{r}
+auc_apparent <- as.numeric(auc_full$auc)
+  
+accuracy_apparent <- as.numeric(cm_full$overall['Accuracy'])
+
+accuracy_apparent
+
+sensitivity_apparent <- as.numeric(cm_full$byClass["Sensitivity"])
+  
+specificity_apparent <- as.numeric(cm_full$byClass["Specificity"])
+  
+PPV_apparent <- as.numeric(cm_full$byClass["Pos Pred Value"])
+  
+NPV_apparent <- as.numeric(cm_full$byClass["Neg Pred Value"])
+
+```
+
+Presenting the values in a final performance metrics
+
+```{r}
+apparent_metrics <- c(auc_apparent, accuracy_apparent, sensitivity_apparent, specificity_apparent, PPV_apparent, NPV_apparent)
+
+internal_metrics <- c(auc_internal_final, accuracy_internal_final, sensitivity_internal_final, specificity_internal_final, PPV_internal_final, NPV_internal_final)
+
+final_performance_matrix <- cbind(apparent_metrics, internal_metrics)
+
+rownames(final_performance_matrix) <- c('AUC', 'Accuracy', 'Sensitivity', 'Specificity', 'PPV', 'NPV')
+
+final_performance_matrix
+```
+
+</div>
+
+<div>
+
+Finally, we can calculate optimism in the model
+
+```{r}
+Optimism_metrics <- apparent_metrics - internal_metrics
+
+final_performance_matrix_op <- cbind(final_performance_matrix, Optimism_metrics)
+
+final_performance_matrix_op
+```
+
+```{r}
+final_performanc_matrix_export <- as.data.frame(final_performance_matrix_op)
+
+# 2. Convert to a flextable and format it (e.g., fit to page width)
+performance_export <- flextable(final_performanc_matrix_export) |> 
+  autofit() |> 
+  theme_vanilla() # Adds a clean, academic look
+
+# 3. Save it directly as a Word document
+save_as_docx(performance_export, path = "~/Desktop/ASMHI/Prediction Modelling/Assessment/Attachments/Q3_Final_Performance.docx")
+
+
+```
+
+</div>
+
+# 4. Sample Size for External Validation (15%)
+
+<div>
+
+-   Similar to above, the paper recommended that for binary outcome, minimum sample size for the validation dataset is calculated based on 4 different criteria, and the sample size that is the largest out of the 4 is selected
+
+-   Here, the rationale is that we usually have formula to calculate different possible values of metrics (?) given the sample size. Now, for each of those metrics, we move the terms and algebraically derive the formula for the sample size that can give us specified values of those metrics
+
+</div>
+
+## 4.1 Criterion 1: Precisely Estimate observed/expected O/E
+
+<div>
+
+[**The rationale**]{.underline}
+
+-   This is the sample size "to achieve a certain R-squared fit with a certain width of S.E"
+
+</div>
+
+<div>
+
+[**How to calculate**]{.underline}
+
+-   target width of Standard Error
+
+-   anticipated true outcome proportion![](images/clipboard-1364499907.png)
+
+</div>
+
+## 4.2 Criterion 2: Calibration Slope
+
+<div>
+
+[**How to calculate**]{.underline}
+
+*this has some calibration related concepts I need to read up on*
+
+![](images/clipboard-4113659935.png)
+
+</div>
+
+## 4.3 Criterion 3: C-statistics (discrimination)
+
+<div>
+
+[**How to calculate**]{.underline}
+
+*this formula does not have N as subject \> read more in the paper + ask AI more questions*
+
+![](images/clipboard-306801383.png)
+
+</div>
+
+## 4.4 Criterion 4: Residual Variance
+
+<div>
+
+*no formula, read more in the paper + ask AI about it*
+
+</div>
+
+## 4.5 Calculating the sample size with pmvalsampsize
+
+<div>
+
+-   first, load the library
+
+```{r}
+library(pmvalsampsize)
+```
+
+-   Let's first set all the values expected by arguments in pmvalsampsize()
+
+    1.  **`type`**: The type of outcome, which would be `"b"` for binary.
+
+    2.  **`cstatistic`**: The anticipated true c-statistic (e.g., `0.77`).
+
+    3.  **`lpbeta`**: The distribution of the linear predictor. In the paper's example, they approximated a histogram of probabilities using a beta distribution with parameters `1.33` and `1.75`.
+
+    4.  **`prevalence`**: The anticipated overall outcome event proportion or risk (e.g., `0.43`).
+
+    5.  **`csciwidth`**: The target confidence interval width for the calibration slope (e.g., `0.3`).
+
+    6.  **`cstatciwidth`**: The target confidence interval width for the c-statistic (e.g., `0.1`).
+
+    7.  **`oeciwidth`**: The target confidence interval width for the observed/expected (O/E) statistic (e.g., `0.22`, though the code snippet shows `.12` likely due to a log-scale transformation step mentioned in their broader methodology).
+
+-   Variables that needs to be calculated / not given
+
+    1.  **`cstatistic`** : Calculate from **optimism-adjusted** estimate of the c-statistic reported in the original model development study
+    2.  **`prevalence`** : Calculate from the **us or international** validation dataset?
+    3.  **`lpbeta`** : given by dataset as "normally distributed"
+
+```{r}
+#calculating the "optimism adjusted" c-value
+Averaged_AUC_us <- auc_internal_final
+```
+
+```{r}
+#calculate the normal distrution of linear predictors
+
+linear_pred_us <- qlogis(predict(cv10_final, newdata = x_us,  type = "prob")[,1])
+
+#pred_us <- predict(cv10_final, newdata = x_us,  type = "prob")[,1]
+
+#linear_pred_us <- qlogis(pred_us[pred_us < 0.5])
+
+mean_linear_pred_us <- mean(linear_pred_us)
+sd_linear_pred_us <- sd(linear_pred_us)
+```
+
+```{r}
+#type
+type_of_analysis_test <- "b"
+
+#C-statistics
+c_statistics <- Averaged_AUC_us
+  
+#lpbeta
+lpnormal <- c(mean_linear_pred_us, sd_linear_pred_us)
+  
+#prevalence
+prevalence_test <- 0.41 #is this us or int
+  
+#csciwidth
+cs_CI <- 0.2
+  
+#cstatciwidth
+c_statistics_CI <- 0.1
+  
+#oeciwidth
+oe_CI <- 0.2 
+```
+
+</div>
+
+<div>
+
+-   Finally, run the pmvalsampsize function
+
+```{r}
+test_sample_size <- pmvalsampsize(type = type_of_analysis_test, cstatistic = c_statistics, lpnormal = lpnormal, prevalence = prevalence_test, csciwidth = cs_CI, cstatciwidth = c_statistics_CI, oeciwidth = oe_CI)
+```
+
+```{r}
+test_sample_size
+```
+
+```{r}
+size_data_test <- as.data.frame(test_sample_size$results_table)
+
+size_data_test <- tibble::rownames_to_column(size_data_test, "Criteria")
+
+# 2. Convert to a flextable and format it (e.g., fit to page width)
+my_table_test <- flextable(size_data_test) |> 
+  autofit() |> 
+  theme_vanilla() # Adds a clean, academic look
+
+# 3. Save it directly as a Word document
+save_as_docx(my_table_test, path = "~/Desktop/ASMHI/Prediction Modelling/Assessment/Attachments/Q4_Samp_Size.docx")
+```
+
+</div>
+
+<div>
+
+*visualize the model's prediction output on the us dataset*
+
+```{r}
+plot_data <- data.frame(
+  LinearPredictor = linear_pred_us,
+  TrueClass = y_us # Ensure this is a factor!
+)
+
+# 3. Plot the "Two Mountains" (Overlapping Density Plot)
+ggplot(plot_data, aes(x = LinearPredictor, fill = TrueClass)) +
+  # geom_density creates the smooth bell curves. alpha = 0.5 makes them transparent.
+  geom_density(alpha = 0.5) + 
+  
+  # Optional: Choose distinct colors for your classes (e.g., blue for 0, red for 1)
+  scale_fill_manual(values = c("#3182bd", "#e6550d")) + 
+  
+  # Add clear, descriptive labels
+  labs(
+    title = "Distribution of Linear Predictors by Actual Class",
+    subtitle = "Assessing the discrimination power of the LASSO model",
+    x = "Linear Predictor Score (Log-Odds)",
+    y = "Density",
+    fill = "Actual Outcome"
+  ) +
+  
+  # Apply a clean, modern theme
+  theme_minimal() +
+  theme(
+    plot.title = element_text(face = "bold", size = 14),
+    legend.position = "top"
+  )
+```
+
+</div>
+
+# 5. External Validation (20%)
+
+<div>
+
+First, we obtain the final model from Question 3
+
+-   This is a LASSO regression model that is
+
+    -   cross validated on 100% of US data to find the best lambda
+
+    -   trained on 100% of US data to optimize coefficient values (and no. of final parameters)
+
+```{r}
+model_final
+```
+
+</div>
+
+<div>
+
+Then, use the optimized model to do prediction on 100% of international dataset
+
+-   Pre-process the international dataset *cause* variable
+
+```{r}
+data_int$cause <- as.factor(data_int$cause)
+```
+
+-   Extract the x and y variables from the international dataset
+
+    -   x object type: data frame (okay for caret, not for glmnet)
+
+    -   y object type: data frame
+
+```{r}
+x_int <- data_int[, 3:18] #do not convert to matrix here, becuase doing so converts all your variables to "character" type because "cause" is dummy coded. Matrix is expected only when using glmnet(), not caret
+y_int <- as.factor(data_int$d.unfav) # need to convert factor here binary prediction. Compared to Q3, y_int is only used for result comparison, not for training. (So maybe no factor is fine...?)
+levels(y_int) <- c('Favourable', 'Unfavourable') #assigning (0,1) to 2 respective labels
+```
+
+</div>
+
+<div>
+
+---- checking labels, factors, and more
+
+</div>
+
+<div>
+
+```{r}
+#check that data is split correctly
+colnames(x_int)
+```
+
+-   Generate prediction using the international dataset
+
+```{r}
+prob_predict_int <- predict(cv10_final, newdata = x_int, type = "prob")#[, 'Unfavourable']
+
+class_predict_int <- predict(cv10_final, newdata = x_int,  type = "raw") 
+#how to adjust the threshold for this? (default = 0.5 which is what assignment asked for so it's alright)
+```
+
+```{r}
+#check out outcome
+prob_predict_int
+
+class_predict_int
+```
+
+</div>
+
+<div>
+
+Calculate Confusion Matrix-derived performance metrics
+
+Generate Confusion Matrix and Related Metrics:
+
+```{r}
+#Confusion Matrix
+conf_matrix_int <- confusionMatrix(data = class_predict_int, 
+                               reference = y_int, 
+                               positive = "Unfavourable")
+
+conf_matrix_int
+```
+
+</div>
+
+<div>
+
+Calculate AUC (aka Discrimination):
+
+```{r}
+roc_int <- roc(y_int, prob_predict_int[, 'Unfavourable'], ci = TRUE)
+
+auc_int  <- as.numeric(roc_int$auc)
+
+auc_int
+```
+
+```{r}
+plot(roc_int)
+
+
+```
+
+```{r}
+roc_data <- data.frame(
+  FPR = 1 - roc_int$specificities,
+  TPR = roc_int$sensitivities
+)
+
+# Extract the AUC value and round it for the label
+auc_value <- round(auc(roc_int), 3)
+auc_label <- paste("AUC =", auc_value)
+
+# 3. Build the publication-ready plot
+ggplot(data = roc_data, aes(x = FPR, y = TPR)) +
+  # Add the ROC line (use geom_path, not geom_line, to connect points in order)
+  geom_path(color = "#0072B2", linewidth = 1.2) + 
+  
+  # Add the diagonal reference line for a random classifier
+  geom_segment(aes(x = 0, y = 0, xend = 1, yend = 1), 
+               linetype = "dashed", color = "gray50", linewidth = 0.8) +
+  
+  # Add the AUC text annotation
+  annotate("text", x = 0.65, y = 0.25, label = auc_label, 
+           size = 5.5, fontface = "bold", color = "#333333") +
+  
+  # Labels and limits
+  labs(
+    title = "ROC in External Validation",
+    x = "False Positive Rate (1 - Specificity)",
+    y = "True Positive Rate (Sensitivity)"
+  ) +
+  coord_fixed(ratio = 1) + # Ensures the plot is perfectly square
+  scale_x_continuous(expand = c(0.01, 0.01), breaks = seq(0, 1, by = 0.2)) +
+  scale_y_continuous(expand = c(0.01, 0.01), breaks = seq(0, 1, by = 0.2)) +
+  
+  # Publication-friendly theme
+  theme_classic(base_size = 14) +
+  theme(
+    plot.title = element_text(hjust = 0.5, face = "bold", margin = margin(b = 15)),
+    axis.title.x = element_text(face = "bold", margin = margin(t = 10)),
+    axis.title.y = element_text(face = "bold", margin = margin(r = 10)),
+    axis.text = element_text(color = "black"),
+    axis.line = element_line(color = "black", linewidth = 0.8),
+    axis.ticks = element_line(color = "black", linewidth = 0.8),
+    plot.margin = margin(20, 20, 20, 20)
+  )
+```
+
+</div>
+
+<div>
+
+Calculate Calibration
+
+-   first, need to ensure the data is in numeric form
+
+<!-- -->
+
+-   then, plot the basic binned calibration graph
+
+```{r}
+cal_data_int <- data.frame(
+  True_Outcome = y_int, 
+  Predicted_Prob = prob_predict_int$Unfavourable # Or use $Unfavourable, depending on what you are predicting
+)
+
+# 3. Create the calibration object
+# The formula "True_Outcome ~ Predicted_Prob" tells it what to compare. 
+# "cuts = 10" breaks the data into 10 decile bins (standard practice like the Hosmer-Lemeshow test).
+cal_plot_int <- calibration(True_Outcome ~ Predicted_Prob, 
+                       data = cal_data_int, 
+                       cuts = 10, 
+                       class = "Unfavourable")
+
+#cali_bin_int <- calibration(y_int ~ prob_predict_int[,1], cuts = 5, class = 1)
+
+plot(cal_plot_int, main = "Calibration Plot")
+```
+
+-   
+
+</div>
+
+<div>
+
+then, calculate relevant statistics
+
+```{r}
+#for this part, val.prob.ci.2() expects 2 purely numerical vectotrs as input
+y_int_numeric <- ifelse(y_int == "Unfavourable", 1, 0)
+```
+
+```{r}
+#fitting a logistic regression curve
+cal_stat_int <- val.prob.ci.2(prob_predict_int$Unfavourable, y_int_numeric, logistic.cal = TRUE)
+
+cal_stat_int
+```
+
+</div>
+
+<div>
+
+-   extract the stat
+
+```{r}
+str(cal_stat_int)
+
+# AUC from calibration object
+c_stat_int <- cal_stat_int$stats[["C (ROC)"]]
+
+# Calibration intercept (calibration-in-the-large)
+cal_intercept_test <- cal_stat_int$Calibration$Intercept[[2]]
+
+# Calibration slope
+cal_slope_test <- cal_stat_int$Calibration$Slope[[2]]
+
+c_stat_int
+cal_intercept_test
+cal_slope_test
+```
+
+</div>
